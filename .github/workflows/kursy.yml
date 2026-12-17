@@ -1,0 +1,54 @@
+name: kursy
+
+# Uruchamiany ręcznie (Actions -> kursy -> Run workflow) albo z Supabase
+# (trigger / pg_cron wywołuje workflow_dispatch z parametrem "tryb").
+on:
+  workflow_dispatch:
+    inputs:
+      tryb:
+        description: "test / rano / obserwuj / raport"
+        required: true
+        default: "test"
+
+# Jedno uruchomienie danego trybu naraz; nadmiarowe, oczekujące są zastępowane
+# najnowszym (dzięki temu wiele szybkich wywołań "rano" daje jeden przebieg).
+concurrency:
+  group: kursy-${{ inputs.tryb }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      KURSY_QUIET: "1"          # repo jest publiczne: w logach bez nazw meczów
+      TRYB: ${{ inputs.tryb }}
+    steps:
+      - name: Walidacja trybu
+        run: |
+          case "$TRYB" in
+            test|rano|obserwuj|raport) ;;
+            *) echo "Nieznany tryb"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Selenium (tylko test i rano)
+        if: env.TRYB == 'test' || env.TRYB == 'rano'
+        run: pip install selenium
+
+      - name: Chwila na dokończenie zapisu meczów ze strony
+        if: env.TRYB == 'rano'
+        run: sleep 45
+
+      - name: Uruchom
+        run: python kursy.py "$TRYB"
