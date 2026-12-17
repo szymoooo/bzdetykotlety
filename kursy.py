@@ -386,7 +386,13 @@ def create_driver():
     o.add_argument("--disable-gpu")
     o.add_argument("--no-sandbox")
     o.add_argument("--disable-dev-shm-usage")
-    return webdriver.Chrome(options=o)
+    d = webdriver.Chrome(options=o)
+    try:  # godziny meczów zawsze w czasie polskim (serwery GitHuba mają UTC)
+        d.execute_cdp_cmd("Emulation.setTimezoneOverride",
+                          {"timezoneId": "Europe/Warsaw"})
+    except Exception:
+        pass
+    return d
 
 
 def clear_cookie_overlay(d):
@@ -633,6 +639,11 @@ def tryb_test():
     if not events:
         log("TEST: BLAD - brak meczow (blokada, zmiana strony lub brak oferty)")
         sys.exit(1)
+    for ev in events[:3]:
+        m = re.search(r"(dzisiaj|jutro),?\s*(\d{1,2}:\d{2})",
+                      (ev.get("row_text") or "").lower())
+        log(f"TEST: godzina z karty: {m.group(0) if m else '?'} | "
+            f"teraz w Warszawie: {datetime.now(TZ).strftime('%H:%M')}")
     withm = 0
     for ev in events[:5]:
         try:
