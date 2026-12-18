@@ -200,14 +200,31 @@ def _sim(a, b):
     return r
 
 
+# Oznaczenia drużyn młodzieżowych / kobiecych / rezerw. Mecz pasuje tylko wtedy,
+# gdy oba zapisy mają TAKI SAM zestaw oznaczeń (żeby "Amed - Göztepe" nie trafiło
+# na "Amed U19 - Göztepe U19").
+YOUTH_TOKENS = {"u16", "u17", "u18", "u19", "u20", "u21", "u23", "k", "w",
+                "women", "ii", "b", "res", "reserves", "youth"}
+
+
+def _flags(*names):
+    out = set()
+    for n in names:
+        out |= set(norm(n).split()) & YOUTH_TOKENS
+    return out
+
+
 def best_match(home, away, events, used):
     """Najlepszy mecz Superbet dla pary nazw. Kolejność drużyn nie ma znaczenia
     (kurs na sumę rożnych jest symetryczny). Zwraca (event, score) albo (None, info)."""
     scored = []
+    want = _flags(home, away)
     for ev in events:
         if ev["event_id"] in used:
             continue
-        s1 = (_sim(home, ev["home"]), _sim(away, ev["away"]))
+        if _flags(ev["home"], ev["away"]) != want:
+            continue
+        s1 =(_sim(home, ev["home"]), _sim(away, ev["away"]))
         s2 = (_sim(home, ev["away"]), _sim(away, ev["home"]))
         s = max(s1, s2, key=lambda x: x[0] + x[1])
         scored.append((s[0] + s[1], min(s), ev))
