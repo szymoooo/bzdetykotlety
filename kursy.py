@@ -207,10 +207,15 @@ YOUTH_TOKENS = {"u16", "u17", "u18", "u19", "u20", "u21", "u23", "k", "w",
                 "women", "ii", "b", "res", "reserves", "youth"}
 
 
+# rezerwy bywają zapisane różnie: "Real Sociedad II" w bazie, "Real Sociedad B" w Superbet
+_RESERVE = {"ii": "rez", "b": "rez", "res": "rez", "reserves": "rez"}
+
+
 def _flags(*names):
     out = set()
     for n in names:
-        out |= set(norm(n).split()) & YOUTH_TOKENS
+        for t in set(norm(n).split()) & YOUTH_TOKENS:
+            out.add(_RESERVE.get(t, t))
     return out
 
 
