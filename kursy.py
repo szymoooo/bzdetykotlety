@@ -12,7 +12,14 @@ Tryby:
                                tylko zapytania do API dla wierszy z sb_event_id:
                                  kurs_2 = 35-180 min przed meczem
                                  kurs_3 = 0-30 min przed meczem (zamknięcie)
-  python3 kursy.py raport      CLV (kurs_1 vs kurs_3) i trafność z ostatnich dni
+  python3 kursy.py raport      CLV (kurs_1 vs kurs_3), trafność i test "model - rynek" z ostatnich dni
+  python3 kursy.py wgraj       dopisuje do `matches` dane z plików (każdą opcję można pominąć):
+                                 --raport raport.html          wyliczenia silnika (U5.5/O3.5/O5.5,
+                                                               oczekiwane rożne, kartki, liga) - zapis RAZ,
+                                                               nie nadpisuje (to ma być stan z chwili typowania)
+                                 --today today_results.json    1X2, średnie rożnych z 5 meczów (l5_*), marża
+                                 --wczoraj yesterday_results.json   rożne 1H osobno: gospodarz / gość
+                               z --nadpisz wolno zmieniać już zapisane wartości
   python3 kursy.py test        tylko sprawdza, czy Superbet odpowiada (bez Supabase)
 
 Opcje:  --data RRRR-MM-DD   (domyślnie dzisiaj)    --dni N   (raport, domyślnie 30)
@@ -358,6 +365,24 @@ def odds_from_offer(o):
     return z
 
 
+
+def parse_1x2(row_text):
+    """Kursy 1X2 z tekstu karty meczu Superbet ('1\n2.37\nX\n2.67\n2\n3.30')."""
+    m = re.search(r"\n1\n(\d+[.,]\d+)\nX\n(\d+[.,]\d+)\n2\n(\d+[.,]\d+)", row_text or "")
+    if not m:
+        return {}
+    a, b, c = (price(x) for x in m.groups())
+    return {"odds_1": a, "odds_x": b, "odds_2": c}
+
+
+def overround(oo, line="3.5"):
+    """Marża rynku w % dla danej linii (1/U + 1/O - 1)."""
+    u, o = (oo or {}).get(line, {}).get("U"), (oo or {}).get(line, {}).get("O")
+    if not u or not o:
+        return None
+    return round((1 / u + 1 / o - 1) * 100, 2)
+
+
 def fetch_all(eid):
     """Wszystkie kursy 1H rożnych: {'3.5': {'U': x, 'O': y}, '4.5': {...}, '5.5': {...}}."""
     return odds_from_offer(get_json(OFFER.format(id=eid)))
@@ -597,6 +622,10 @@ def tryb_rano(day):
                 log(f"  blad API id={r['id']}: {type(e).__name__}: {e}")
             time.sleep(API_SLEEP)
             k = pick(oo, side, line)
+            patch.update(parse_1x2(ev.get("row_text")))
+            ov = overround(oo)
+            if ov is not None:
+                patch["overround_35"] = ov
             if k is not None:
                 patch["kurs_1"] = k
                 patch["kurs_1_at"] = now_utc().isoformat()
@@ -680,6 +709,126 @@ def tryb_test():
     log("TEST: OK" if withm else "TEST: API dziala, ale brak rynku rozne w probce")
 
 
+
+# ============================================================
+# WGRAJ: dane z plików (raport silnika, today_results, yesterday_results)
+# ============================================================
+
+def parse_raport(path):
+    """Czyta raport.html silnika -> lista dict (czas, liga, mecz, prognozy, kartki)."""
+    import html as _h
+    h = Path(path).read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"Silnik (\d{4}-\d{2}-\d{2})", h)
+    out = []
+    for cls, tr in re.findall(r'<tr( class="s")?>(<td>.*?)</tr>', h, re.S):
+        c = [_h.unescape(re.sub(r"<small>.*?</small>|<[^>]+>", "", x)).strip()
+             for x in re.findall(r"<td>(.*?)</td>", tr, re.S)]
+        if len(c) < 7 or " - " not in c[2]:
+            continue
+        pct = lambda x: int(x.rstrip("%")) / 100 if re.fullmatch(r"\d+%", x) else None
+        home, away = c[2].split(" - ", 1)
+        try:
+            out.append({"time": c[0], "league": c[1], "home": home.strip(), "away": away.strip(),
+                        "exp": float(c[3]), "u55": pct(c[4]), "o35": pct(c[5]), "o55": pct(c[6]),
+                        "cards": pct(c[7]) if len(c) > 7 else None, "slaby": bool(cls)})
+        except ValueError:
+            continue
+    return (m.group(1) if m else None), out
+
+
+def find_item(home, away, items, hk="home", ak="away"):
+    """Najlepsza pozycja z listy dla pary nazw (jak best_match, bez 'used')."""
+    want = _flags(home, away)
+    scored = []
+    for it in items:
+        if _flags(it[hk], it[ak]) != want:
+            continue
+        s1 = (_sim(home, it[hk]), _sim(away, it[ak]))
+        s2 = (_sim(home, it[ak]), _sim(away, it[hk]))
+        s = max(s1, s2, key=lambda x: x[0] + x[1])
+        scored.append((s[0] + s[1], min(s), it))
+    scored.sort(key=lambda x: -x[0])
+    if not scored or scored[0][0] < 1.3 or scored[0][1] < 0.55:
+        return None
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.05:
+        return None
+    return scored[0][2]
+
+
+WGRAJ_COLS = ("id,date,match,sb_event_id,model_u55,model_exp,league,home_fh_corners,"
+              "away_fh_corners,odds_1,l5_home,l5_sum,overround_35")
+
+
+def _setnull(row, fields, nadpisz):
+    """Tylko pola puste w bazie (chyba że --nadpisz); pomija None."""
+    return {k: v for k, v in fields.items()
+            if v is not None and (nadpisz or row.get(k) is None)}
+
+
+def tryb_wgraj(day, day_given, raport, today, wczoraj, nadpisz):
+    """Dzień: --data, a bez niego data z raportu; samo --wczoraj => wczoraj."""
+    if raport:
+        rday, items = parse_raport(raport)
+        if rday and not day_given:
+            day = date.fromisoformat(rday)
+    elif wczoraj and not today and not day_given:
+        day = date.today() - timedelta(days=1)
+    rows = sb("GET", {"date": f"eq.{day}", "select": WGRAJ_COLS, "order": "id.asc"}) or []
+    log(f"WGRAJ {day}: wierszy w bazie {len(rows)}")
+    if not rows:
+        return
+    changed = {}
+
+    def put(r, fields):
+        f = _setnull(r, fields, nadpisz)
+        if f:
+            changed.setdefault(r["id"], {}).update(f)
+
+    if raport:
+        for r in rows:
+            h, a = split_match(r["match"]) or (None, None)
+            it = find_item(h, a, items) if h else None
+            if not it:
+                continue
+            put(r, {"model_exp": it["exp"], "model_u55": it["u55"], "model_o35": it["o35"],
+                    "model_o55": it["o55"], "model_cards_o35": it["cards"],
+                    "model_slaby": it["slaby"], "league": it["league"],
+                    "model_at": now_utc().isoformat()})
+        log(f"  raport: {len(items)} meczów w pliku")
+
+    if today:
+        res = json.loads(Path(today).read_text(encoding="utf-8")).get("results", [])
+        by_id = {str(x["event_id"]): x for x in res}
+        for r in rows:
+            x = by_id.get(str(r.get("sb_event_id") or ""))
+            if x is None:
+                h, a = split_match(r["match"]) or (None, None)
+                x = find_item(h, a, res) if h else None
+            if x is None:
+                continue
+            f = {"l5_home": x.get("l5_home"), "l5_away": x.get("l5_away"), "l5_sum": x.get("l5_sum"),
+                 "overround_35": (x.get("markets", {}).get("3.5", {}).get("math") or {}).get("overround")}
+            f.update(parse_1x2(x.get("row_text")))
+            put(r, f)
+        log(f"  today_results: {len(res)} meczów w pliku")
+
+    if wczoraj:
+        res = json.loads(Path(wczoraj).read_text(encoding="utf-8"))
+        res = [x for x in res if (x.get("actual_corners") or -1) >= 0]
+        for r in rows:
+            h, a = split_match(r["match"]) or (None, None)
+            x = find_item(h, a, res) if h else None
+            if x is None:
+                continue
+            put(r, {"home_fh_corners": x.get("home_fh_corners"),
+                    "away_fh_corners": x.get("away_fh_corners"), "league": x.get("league")})
+        log(f"  yesterday_results: {len(res)} rozegranych meczów w pliku")
+
+    for rid, f in changed.items():
+        patch_row(rid, f)
+    log(f"WGRAJ gotowe: zaktualizowano {len(changed)} z {len(rows)} wierszy")
+
+
 def _won(row):
     res, parsed = row.get("result"), parse_type(row.get("type"))
     if res is None or not parsed:
@@ -718,6 +867,52 @@ def tryb_raport(dni):
         print(f"Rozliczone: {n_res}, trafione {wins} ({wins/n_res*100:.0f}%), "
               f"wynik po kurs_1 (stawka 1): {profit:+.2f}")
     print("CLV>0 = kurs z rana lepszy niz zamkniecia. Ocena ma sens dopiero po kilkudziesieciu typach.\n")
+    tryb_raport_model(start)
+
+
+def _nv_prob(snap, side, line):
+    """Prawdopodobieństwo bez marży dla danej strony linii z migawki kursów."""
+    ln = ((snap or {}).get("linie") or {}).get(line) or {}
+    u, o = ln.get("U"), ln.get("O")
+    if not u or not o:
+        return None
+    pu = (1 / u) / (1 / u + 1 / o)
+    return pu if side == "U" else 1 - pu
+
+
+def tryb_raport_model(start):
+    """Test hipotezy: czy typy, w których model > rynek (bez marży), trafiają częściej."""
+    rows = sb("GET", {"date": f"gte.{start}", "select": "date,match,type,result,kurs_1,kursy_json,"
+                      "model_u55,model_o35", "result": "not.is.null",
+                      "kursy_json": "not.is.null", "order": "date.asc"}) or []
+    data = []
+    for r in rows:
+        parsed = parse_type(r.get("type"))
+        if not parsed:
+            continue
+        side, line = parsed
+        pm = {("U", "5.5"): r.get("model_u55"),
+              ("O", "3.5"): r.get("model_o35")}.get((side, line))
+        kj = r.get("kursy_json") or {}
+        nv = _nv_prob(kj.get("3") or kj.get("2") or kj.get("1"), side, line)
+        k1, w = r.get("kurs_1"), _won(r)
+        if pm is None or nv is None or k1 is None or w is None:
+            continue
+        data.append((float(pm) - nv, float(k1), w))
+    print(f"MODEL vs RYNEK: typów z wyliczeniem modelu, kursami i wynikiem: {len(data)}")
+    if len(data) < 10:
+        print("Za mało danych (potrzeba 150-200). Dane zbierają się od teraz.\n")
+        return
+    for lo, hi, name in ((-9, -0.03, "model NIZEJ od rynku o >3 pp"), (-0.03, 0.03, "model ~ rynek (+-3 pp)"),
+                         (0.03, 0.05, "model WYZEJ o 3-5 pp"), (0.05, 9, "model WYZEJ o >5 pp"),
+                         (0.03, 9, "model WYZEJ o >3 pp (lacznie)")):
+        g = [(k, w) for d, k, w in data if lo <= d < hi]
+        if not g:
+            continue
+        n, h = len(g), sum(w for k, w in g)
+        roi = sum((k - 1) if w else -1 for k, w in g) / n * 100
+        print(f"  {name:34s} n={n:3d}  trafione {h}/{n} ({h/n*100:.0f}%)  sr.kurs {sum(k for k,w in g)/n:.2f}  ROI {roi:+.1f}%")
+    print()
 
 
 # ============================================================
@@ -731,9 +926,13 @@ def main():
         pass
 
     ap = argparse.ArgumentParser(description="Kursy 1H rożnych -> Supabase")
-    ap.add_argument("tryb", choices=["rano", "obserwuj", "raport", "test"])
+    ap.add_argument("tryb", choices=["rano", "obserwuj", "raport", "wgraj", "test"])
     ap.add_argument("--data", help="RRRR-MM-DD (domyslnie dzisiaj)")
     ap.add_argument("--dni", type=int, default=30, help="raport: ile dni wstecz")
+    ap.add_argument("--raport", help="wgraj: plik raport.html silnika")
+    ap.add_argument("--today", help="wgraj: plik today_results.json")
+    ap.add_argument("--wczoraj", help="wgraj: plik yesterday_results_*.json (dzień = --data)")
+    ap.add_argument("--nadpisz", action="store_true", help="wgraj: nadpisz już zapisane wartości")
     args = ap.parse_args()
 
     if args.tryb != "test" and not SUPABASE_KEY:
@@ -748,6 +947,8 @@ def main():
             tryb_test()
         elif args.tryb == "rano":
             tryb_rano(day)
+        elif args.tryb == "wgraj":
+            tryb_wgraj(day, bool(args.data), args.raport, args.today, args.wczoraj, args.nadpisz)
         elif args.tryb == "obserwuj":
             tryb_obserwuj(day)
         else:
