@@ -268,10 +268,10 @@ def due_field(row, mins):
 # SUPABASE (REST przez urllib, bez dodatkowych bibliotek)
 # ============================================================
 
-def sb(method, params=None, body=None):
+def sb(method, params=None, body=None, table=None):
     if not SUPABASE_KEY:
         raise RuntimeError("Brak zmiennej środowiskowej SUPABASE_KEY.")
-    url = f"{SUPABASE_URL}/rest/v1/{TABLE}"
+    url = f"{SUPABASE_URL}/rest/v1/{table or TABLE}"
     if params:
         url += "?" + urlencode(params)
     headers = {
@@ -295,7 +295,7 @@ def sb(method, params=None, body=None):
 
 
 COLS = ("id,date,match,type,verified,result,kickoff,sb_event_id,sb_url,kurs_rynek,"
-        "kurs_1,kurs_1_at,kurs_2,kurs_2_at,kurs_3,kurs_3_at,kursy_json")
+        "kurs_1,kurs_1_at,kurs_2,kurs_2_at,kurs_3,kurs_3_at,kursy_json,model_u55")
 
 
 def fetch_rows(day):
@@ -578,8 +578,39 @@ def discover_today_events():
 # TRYBY
 # ============================================================
 
+
+def uzupelnij_model(day, rows):
+    """Kopiuje wyliczenia modelu z tabeli model_predictions (zapisuje je silnik.py)
+    do wierszy `matches` z tego dnia, którym jeszcze brakuje model_u55. Czas zapisu
+    (model_at) to chwila uruchomienia silnika, nie chwila kopiowania."""
+    need = [r for r in rows if r.get("model_u55") is None and not r.get("verified")]
+    if not need:
+        return 0
+    preds = sb("GET", {"day": f"eq.{day}", "select": "*"}, table="model_predictions") or []
+    if not preds:
+        return 0
+    n = 0
+    for r in need:
+        hh = split_match(r.get("match"))
+        it = find_item(hh[0], hh[1], preds) if hh else None
+        if not it:
+            continue
+        f = {k: it.get(k) for k in ("model_exp", "model_u55", "model_o35", "model_o55",
+                                    "model_cards_o35", "model_slaby", "league")}
+        f["model_at"] = it.get("created_at")
+        patch_row(r["id"], {k: v for k, v in f.items() if v is not None})
+        n += 1
+    if n:
+        log(f"  model: uzupełniono {n} wierszy z model_predictions")
+    return n
+
+
 def tryb_rano(day):
     rows = fetch_rows(day)
+    try:
+        uzupelnij_model(day, rows)
+    except Exception as e:
+        log(f"  model: pominięto ({type(e).__name__}: {e})")
     todo = [r for r in rows
             if not r.get("sb_event_id") and not r.get("verified")
             and parse_type(r.get("type")) and split_match(r.get("match"))]
@@ -642,6 +673,10 @@ def tryb_rano(day):
 
 def tryb_obserwuj(day):
     rows = fetch_rows(day)
+    try:
+        uzupelnij_model(day, rows)
+    except Exception as e:
+        log(f"  model: pominięto ({type(e).__name__}: {e})")
     now = now_utc()
     done = 0
     for r in rows:
