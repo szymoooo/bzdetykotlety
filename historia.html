@@ -472,6 +472,91 @@ window.loadSource = function(source, input){
   reader.readAsText(f);
 }
 
+// Wynik 0 jest poprawny; brak danych nie jest zerem.
+function cornerCount(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+function readCornerSplit(row, total) {
+  const h = row.home_fh_corners;
+  const a = row.away_fh_corners;
+  if (h == null && a == null) return { state: 'missing' };
+  const home = cornerCount(h), away = cornerCount(a);
+  if (home === null || away === null || total === null || home + away !== total) return { state: 'invalid' };
+  return { state: 'valid', home, away };
+}
+
+function validMatchDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(value + 'T12:00:00Z');
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
+}
+
+function yesterdayWarsaw() {
+  const parts = new Intl.DateTimeFormat('en-CA', {timeZone:'Europe/Warsaw', year:'numeric', month:'2-digit', day:'2-digit'}).formatToParts(new Date());
+  const get = type => parts.find(p => p.type === type).value;
+  const d = new Date(get('year') + '-' + get('month') + '-' + get('day') + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+async function importDailyResults(results, fallbackDate) {
+  const stats = {updated:0, full:0, totalOnly:0, unchanged:0, notFound:0, skipped:0, conflict:0, errors:0};
+  const seen = new Map();
+  for (const res of results) {
+    if (!res || typeof res.home !== 'string' || typeof res.away !== 'string') continue;
+    const date = res.date ?? fallbackDate;
+    const name = fixEnc(res.home).trim() + ' vs ' + fixEnc(res.away).trim();
+    const key = date + '|' + name;
+    seen.set(key, (seen.get(key) || 0) + 1);
+  }
+  for (const res of results) {
+    if (!res || typeof res.home !== 'string' || typeof res.away !== 'string' || !res.home.trim() || !res.away.trim()) { stats.skipped++; continue; }
+    const total = cornerCount(res.actual_corners);
+    if (total === null) { stats.skipped++; continue; }
+    const date = res.date ?? fallbackDate;
+    const matchName = fixEnc(res.home).trim() + ' vs ' + fixEnc(res.away).trim();
+    const split = readCornerSplit(res, total);
+    if (!validMatchDate(date) || split.state === 'invalid' || seen.get(date + '|' + matchName) !== 1) { stats.conflict++; continue; }
+    const { data: matches, error } = await supabaseClient.from('matches')
+      .select('id,result,verified,home_fh_corners,away_fh_corners')
+      .eq('date', date).eq('match', matchName);
+    if (error) { console.error('Błąd zapytania:', error); stats.errors++; continue; }
+    if (!matches || matches.length === 0) { stats.notFound++; continue; }
+    if (matches.length !== 1) { stats.conflict++; continue; }
+    const m = matches[0];
+    const oldTotal = cornerCount(m.result);
+    if ((m.verified && oldTotal !== total) || (oldTotal !== null && oldTotal !== total)) { stats.conflict++; continue; }
+    const h = m.home_fh_corners, a = m.away_fh_corners;
+    if ((h != null && cornerCount(h) === null) || (a != null && cornerCount(a) === null) ||
+        (h != null && a != null && Number(h) + Number(a) !== total) ||
+        (h != null && Number(h) > total) || (a != null && Number(a) > total) ||
+        (split.state === 'valid' && ((h != null && Number(h) !== split.home) || (a != null && Number(a) !== split.away)))) {
+      stats.conflict++; continue;
+    }
+    const patch = {};
+    if (!m.verified) { patch.result = total; patch.verified = true; }
+    if (split.state === 'valid') {
+      if (h == null) patch.home_fh_corners = split.home;
+      if (a == null) patch.away_fh_corners = split.away;
+    }
+    if (Object.keys(patch).length === 0) { stats.unchanged++; if (h == null || a == null) stats.totalOnly++; continue; }
+    // Warunki chronią przed równoległym nadpisaniem wyniku lub istniejącego podziału.
+    let query = supabaseClient.from('matches').update(patch).eq('id', m.id);
+    for (const field of ['result','verified','home_fh_corners','away_fh_corners']) {
+      query = m[field] == null ? query.is(field, null) : query.eq(field, m[field]);
+    }
+    const { data: saved, error: updateError } = await query.select('id');
+    if (updateError || saved?.length !== 1) { console.error('Nie zapisano:', matchName, updateError); stats.errors++; continue; }
+    stats.updated++;
+    if (split.state === 'valid' || (h != null && a != null)) stats.full++;
+    else stats.totalOnly++;
+  }
+  return stats;
+}
+
 window.loadResults = async function(input) {
   const file = input.files[0];
   if (!file) return;
@@ -479,42 +564,25 @@ window.loadResults = async function(input) {
   reader.onload = async (e) => {
     try {
       const results = JSON.parse(e.target.result);
-      let updated = 0;
-      let notFound = 0;
-      let skipped = 0;   // licznik pominiętych -1
-      for (const res of results) {
-        // Pomiń, jeśli brak danych
-        if (res.actual_corners === -1) {
-          skipped++;
-          continue;
-        }
-        const home = fixEnc(res.home) || '';
-        const away = fixEnc(res.away) || '';
-        const matchName = `${home} vs ${away}`;
-        const { data: matches, error } = await supabaseClient
-          .from('matches')
-          .select('id')
-          .eq('match', matchName)
-          .eq('verified', false);
-        if (error) { console.error('Błąd zapytania:', error); continue; }
-        if (!matches || matches.length === 0) { notFound++; continue; }
-        for (const m of matches) {
-          const { error: updateError } = await supabaseClient
-            .from('matches')
-            .update({ result: res.actual_corners, verified: true })
-            .eq('id', m.id);
-          if (!updateError) updated++;
-        }
+      if (!Array.isArray(results)) throw new Error('Oczekiwano listy wyników');
+      let fallbackDate = null;
+      if (results.some(res => res && res.date == null)) {
+        fallbackDate = prompt('Podaj datę meczów bez daty w pliku (RRRR-MM-DD):', yesterdayWarsaw());
+        if (fallbackDate === null) return;
+        if (!validMatchDate(fallbackDate)) throw new Error('Nieprawidłowa data meczów');
       }
+      const st = await importDailyResults(results, fallbackDate);
       Object.keys(cachedData).forEach(k => cachedData[k] = null);
       await loadAvailableMonths();
       await renderMatches();
-      showToast(
-        `✅ Zaktualizowano ${updated} meczów` +
-        `${notFound ? `, nie znaleziono ${notFound}` : ''}` +
-        `${skipped ? `, pominięto ${skipped} (brak danych)` : ''}`
-      );
+      const message = 'Zapisano: ' + st.updated + ' (pełny HOME/AWAY: ' + st.full + ')' +
+        ', bez zmian: ' + st.unchanged + ', bez pełnego podziału: ' + st.totalOnly +
+        ', nie znaleziono: ' + st.notFound + ', pominięto: ' + st.skipped +
+        ', konflikty: ' + st.conflict + ', błędy: ' + st.errors;
+      showToast(message);
+      if (st.totalOnly || st.notFound || st.skipped || st.conflict || st.errors) alert(message);
     } catch (err) { showToast('❌ Błąd pliku: ' + err.message); }
+    finally { input.value = ''; }
   };
   reader.readAsText(file);
 };
@@ -663,6 +731,7 @@ jsonInput.onchange = e => {
         const imported = JSON.parse(ev.target.result);
         let added = 0;
         let skipped = 0;
+        let invalid = 0;
         
         for(const match of imported) {
             // Sprawdź czy już istnieje
@@ -678,6 +747,14 @@ jsonInput.onchange = e => {
                 continue;
             }
             
+            const rawResult = match.r ?? match.result ?? null;
+            const total = cornerCount(rawResult);
+            const split = readCornerSplit(match, total);
+            if (split.state === 'invalid') {
+                console.error('Niezgodny podział HOME/AWAY:', match.match);
+                invalid++;
+                continue;
+            }
             const dbMatch = {
                 date: match.date,
                 match: match.match,
@@ -686,8 +763,9 @@ jsonInput.onchange = e => {
                 cornerv3a: match.p?.Cornerv3a || null,
                 sniper: match.p?.Sniper || null,
                 auto_sniper: match.p?.AUTO || null,
-                result: match.r || null,
-                verified: match.verified || false,
+                result: total,
+                verified: total !== null && (match.verified || false),
+                ...(split.state === 'valid' ? {home_fh_corners: split.home, away_fh_corners: split.away} : {}),
                 diff: match.diff || null,
                 pts: match.pts || null
             };
@@ -697,7 +775,8 @@ jsonInput.onchange = e => {
             else added++;
         }
         
-        showToast(`✅ Dodano ${added} meczów, pominięto ${skipped} duplikatów`);
+        showToast(`✅ Dodano ${added} meczów, pominięto ${skipped} duplikatów, błędny podział: ${invalid}`);
+        if (invalid) alert('Pominięto ' + invalid + ' rekordów z niezgodnym podziałem HOME/AWAY.');
         await loadAvailableMonths();
         await renderMatches();
     };
