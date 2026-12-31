@@ -75,6 +75,12 @@ OFFER = "https://production-superbet-offer-pl.freetls.fastly.net/v2/pl-PL/events
 TARGET_ID = 878
 TARGET_NAME = "1. połowa - liczba rzutów rożnych"
 LINES = ("3.5", "4.5", "5.5")
+# Kartki w calym meczu (Superbet marketId 690 "Liczba kartek")
+KARTKI_ID = 690
+KARTKI_LINES = ("1.5", "2.5", "3.5", "4.5", "5.5")
+# Kartki w 1. polowie (marketId 1009), zapisywane w kartki_json[n]["h1"]
+KARTKI_1H_ID = 1009
+KARTKI_1H_LINES = ("0.5", "1.5", "2.5")
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0",
@@ -295,7 +301,7 @@ def sb(method, params=None, body=None, table=None):
 
 
 COLS = ("id,date,match,type,verified,result,kickoff,sb_event_id,sb_url,kurs_rynek,"
-        "kurs_1,kurs_1_at,kurs_2,kurs_2_at,kurs_3,kurs_3_at,kursy_json,model_u55")
+        "kurs_1,kurs_1_at,kurs_2,kurs_2_at,kurs_3,kurs_3_at,kursy_json,kartki_json,model_u55")
 
 
 def fetch_rows(day):
@@ -366,6 +372,30 @@ def odds_from_offer(o):
 
 
 
+def kartki_from_offer(o, mid=None, lines=None):
+    """Kursy na liczbe kartek: domyslnie caly mecz (690) {'3.5': {'U': x, 'O': y}, ...}."""
+    mid = mid or KARTKI_ID
+    lines = lines or KARTKI_LINES
+    z = {}
+    for d in walk(o):
+        if not isinstance(d, dict) or d.get("marketId") != mid:
+            continue
+        ln = d.get("specialBetValue")
+        if ln is None:
+            ln = (d.get("specifiers") or {}).get("total")
+        ln = str(ln)
+        if ln not in lines:
+            continue
+        n = norm(str(d.get("name", "")))
+        pr = price(d.get("price"))
+        side = ("U" if ("ponizej" in n or "under" in n)
+                else "O" if ("powyzej" in n or "over" in n)
+                else None)
+        if side and pr is not None:
+            z.setdefault(ln, {})[side] = pr
+    return z
+
+
 def parse_1x2(row_text):
     """Kursy 1X2 z tekstu karty meczu Superbet ('1\n2.37\nX\n2.67\n2\n3.30')."""
     m = re.search(r"\n1\n(\d+[.,]\d+)\nX\n(\d+[.,]\d+)\n2\n(\d+[.,]\d+)", row_text or "")
@@ -386,6 +416,21 @@ def overround(oo, line="3.5"):
 def fetch_all(eid):
     """Wszystkie kursy 1H rożnych: {'3.5': {'U': x, 'O': y}, '4.5': {...}, '5.5': {...}}."""
     return odds_from_offer(get_json(OFFER.format(id=eid)))
+
+
+def fetch_both(eid):
+    """Jedno pobranie oferty -> (rozne 1H, kartki caly mecz, kartki 1H)."""
+    o = get_json(OFFER.format(id=eid))
+    return odds_from_offer(o), kartki_from_offer(o), kartki_from_offer(
+        o, KARTKI_1H_ID, KARTKI_1H_LINES)
+
+
+def add_kartki(existing, n, kk, h1=None):
+    d = dict(existing) if isinstance(existing, dict) else {}
+    d[str(n)] = {"at": now_utc().isoformat(), "linie": kk}
+    if h1:
+        d[str(n)]["h1"] = h1
+    return d
 
 
 def pick(oo, side, line):
@@ -646,8 +691,9 @@ def tryb_rano(day):
             patch["kickoff"] = kick.isoformat()
 
         if kick is None or now_utc() < kick:
+            kk = h1 = {}
             try:
-                oo = fetch_all(ev["event_id"])
+                oo, kk, h1 = fetch_both(ev["event_id"])
             except Exception as e:
                 oo = {}
                 log(f"  blad API id={r['id']}: {type(e).__name__}: {e}")
@@ -661,6 +707,8 @@ def tryb_rano(day):
                 patch["kurs_1"] = k
                 patch["kurs_1_at"] = now_utc().isoformat()
                 patch["kursy_json"] = add_snapshot(r.get("kursy_json"), 1, oo)
+            if kk or h1:
+                patch["kartki_json"] = add_kartki(r.get("kartki_json"), 1, kk, h1)
 
         patch_row(r["id"], patch)
         ok += 1
@@ -696,8 +744,9 @@ def tryb_obserwuj(day):
             log(f"  POMINIETO id={r['id']} {nm(r)}: typ zmieniony "
                 f"({r['kurs_rynek']} -> {rynek}), kursy z innego rynku")
             continue
+        kk = h1 = {}
         try:
-            oo = fetch_all(r["sb_event_id"])
+            oo, kk, h1 = fetch_both(r["sb_event_id"])
         except Exception as e:
             log(f"  blad API id={r['id']}: {type(e).__name__}: {e}")
             oo = {}
@@ -706,11 +755,14 @@ def tryb_obserwuj(day):
         if k is None:
             log(f"  brak kursu id={r['id']} {nm(r)} ({field})")
             continue
-        patch_row(r["id"], {
+        upd = {
             field: k,
             f"{field}_at": now_utc().isoformat(),
             "kursy_json": add_snapshot(r.get("kursy_json"), field[-1], oo),
-        })
+        }
+        if kk or h1:
+            upd["kartki_json"] = add_kartki(r.get("kartki_json"), field[-1], kk, h1)
+        patch_row(r["id"], upd)
         done += 1
         log(f"  {field}={k} id={r['id']} {nm(r)} {r['type']} "
             f"(za {mins:.0f} min)")
