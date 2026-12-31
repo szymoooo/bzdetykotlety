@@ -2,7 +2,8 @@
 <html lang="pl">
 <head>
 <meta charset="UTF-8">
-<title>Analiza źródeł typów - Supabase</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Historia i A+B Match Scanner</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="config.js"></script>
 <script>
@@ -86,10 +87,51 @@ tr.lost-row{background:#fee2e2}
 .month-content{padding:15px}
 .sync-status{font-size:12px;margin-left:auto}
 .sync-status.online{color:#16a34a}
+
+/* Dashboard and history statistics */
+[hidden]{display:none!important}
+.page-tabs{display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--border);padding-bottom:10px;flex-wrap:wrap}
+.page-tabs button{background:#e5e7eb;color:#334155;font-size:14px}
+.page-tabs button[aria-selected="true"]{background:var(--primary);color:white}
+.stats-heading,.scanner-heading,.scanner-controls{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.stats-heading h2,.scanner-heading h1{margin:0;text-align:left}
+.stats-heading h2{font-size:18px}
+.stats-heading label,.scanner-controls label{font-size:13px;font-weight:600;color:#475569}
+.stats-heading select,.scanner-controls select{width:auto;max-width:100%;margin-left:5px}
+.stats-grid{grid-template-columns:repeat(3,minmax(0,1fr));margin:12px 0}
+.stat-pct{font-size:18px;font-weight:700;margin-top:3px}
+.legend-item{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:#475569}
+.stats-note,.scanner-note{color:#64748b;font-size:13px;line-height:1.55}
+.scanner-heading h1{font-size:24px}
+.scanner-controls{justify-content:flex-start;margin:18px 0 8px}
+.scanner-state{font-size:13px;color:#475569;margin:10px 0}
+.scanner-state.error{color:#b91c1c}
+.scanner-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0 20px}
+.scanner-kpi{padding:14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px}
+.scanner-kpi strong{display:block;font-size:26px;font-variant-numeric:tabular-nums;margin:4px 0}
+.scanner-kpi small{color:#475569}
+.scanner-table-wrap{overflow-x:auto;border:1px solid #e2e8f0;border-radius:9px}
+.scanner-table{font-variant-numeric:tabular-nums;white-space:nowrap;min-width:880px}
+.scanner-table th,.scanner-table td{padding:9px 10px}
+.scanner-table td:first-child,.scanner-table th:first-child{text-align:left}
+.scanner-group td{background:#eaf0f9;text-align:left;font-size:12px;font-weight:700;color:#1e3a8a}
+.scanner-table .win{color:#166534;font-weight:600}
+.scanner-table .loss{color:#b91c1c}
+.scanner-table .metric{font-weight:700;color:#0f172a}
+.scanner-table small{display:block;color:#64748b;font-size:11px;font-weight:400;margin-top:3px}
+.scanner-table tr:hover:not(.scanner-group){background:#f8fafc}
+.scanner-card h2{font-size:18px;margin:0 0 8px}
+.scanner-hint{margin:12px 0;color:#475569;background:#eff6ff;border-left:3px solid #60a5fa;border-radius:6px;padding:10px 12px;font-size:13px;line-height:1.5}
+@media(max-width:720px){.container{padding:10px}.stats-grid{gap:6px}.stat-box{padding:10px 4px}.stat-num{font-size:20px}.scanner-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.scanner-heading h1{font-size:21px}.card{padding:12px}.month-content{overflow-x:auto}}
 </style>
 </head>
 <body>
 <div class="container">
+<nav class="page-tabs" role="tablist" aria-label="Widoki">
+  <button id="tab-history" role="tab" aria-controls="history-pane" aria-selected="true" onclick="showPageTab('history')">Historia meczów</button>
+  <button id="tab-scanner" role="tab" aria-controls="scanner-pane" aria-selected="false" onclick="showPageTab('scanner')">A+B Scanner · 16 filtrów</button>
+</nav>
+<section id="history-pane" role="tabpanel" aria-labelledby="tab-history">
 <div class="card">
   <div style="display:flex;justify-content:space-between;align-items:center">
     <div><span id="syncStatus" class="sync-status">🔍 Łączenie...</span></div>
@@ -105,16 +147,20 @@ tr.lost-row{background:#fee2e2}
 <div class="month-nav" id="monthNav"></div>
 
 <div class="card">
+  <div class="stats-heading"><h2>Skuteczność sygnałów historycznych</h2><label>Zakres <select id="historyStatsScope" onchange="updateStats()"><option value="all">Cała baza</option><option value="month">Wybrany miesiąc</option></select></label></div>
+  <p class="stats-note">WIN = 0–5 rożnych w 1. połowie. Każdy mecz liczony najwyżej w jednej kategorii; procent = WIN / rozliczone.</p>
   <div class="legend">
-    <div class="legend-item"><span class="signal-badge signal-under">🔵 UNDER 5.5</span><span>Cv3&lt;4 + Cv3a&lt;4 + AUTO&lt;5.5 → 87%</span></div>
-    <div class="legend-item"><span class="signal-badge signal-flag">🟢 &lt;5.5</span><span>Flaga pomocnicza → 85%</span></div>
-    <div class="legend-item"><span class="signal-badge signal-none">⬜ BRAK</span><span>Nie typuj</span></div>
+    <div class="legend-item"><span class="signal-badge signal-under">🔵 UNDER 5.5</span><span>Cv3&lt;4 + Cv3a&lt;4 + AUTO&lt;5.5</span></div>
+    <div class="legend-item"><span class="signal-badge signal-flag">🟢 Flaga</span><span>Min. 2 flagi, bez UNDER</span></div>
+    <div class="legend-item"><span class="signal-badge signal-none">⬜ BRAK</span><span>Bez UNDER i poniżej 2 flag</span></div>
   </div>
   <div class="stats-grid">
     <div class="stat-box under-box"><div class="stat-num" id="stat-under-n">—</div><div class="stat-label">UNDER 5.5</div><div class="stat-pct" id="stat-under-pct"></div></div>
     <div class="stat-box none-box"><div class="stat-num" id="stat-none-n">—</div><div class="stat-label">Brak sygnału</div><div class="stat-pct" id="stat-none-pct"></div></div>
     <div class="stat-box" style="background:#dcfce7;border:2px solid #86efac"><div class="stat-num" id="stat-flag-n">—</div><div class="stat-label">🟢 Flaga</div><div class="stat-pct" id="stat-flag-pct"></div></div>
   </div>
+  <p class="stats-note" id="historyStatsMeta" role="status">Ładowanie pełnej historii…</p>
+  <p class="stats-note">Puste lub zerowe wartości źródeł typów oznaczają brak pewnych danych (starszy import zapisywał braki jako 0). Wynik 0 rożnych jest poprawny. To historyczne statystyki, nie audyt czasu zapisu PRE-MATCH.</p>
 </div>
 
 <div class="import-card">
@@ -184,6 +230,35 @@ tr.lost-row{background:#fee2e2}
 <div class="card">
 <div id="matchesTableContainer"></div>
 </div>
+</section>
+<section id="scanner-pane" role="tabpanel" aria-labelledby="tab-scanner" hidden>
+  <div class="card scanner-card">
+    <div class="scanner-heading"><h1>A+B Match Scanner</h1><button class="btn-primary" onclick="loadScannerDashboard()">Odśwież</button></div>
+    <p class="scanner-note">Monitoring 16 filtrów od 01.01.2027 · niezależny od modeli · tylko zapisane predykcje przed planowanym KO; jeśli znane faktyczne KO, również przed nim.</p>
+    <div class="scanner-controls">
+      <label>Zakres <select id="scannerPeriod" onchange="renderScannerDashboard()"><option value="all">Od 01.01.2027</option><option value="today">Dzisiaj</option><option value="yesterday">Wczoraj</option><option value="7d">Ostatnie 7 dni</option><option value="30d">Ostatnie 30 dni</option></select></label>
+    </div>
+    <p id="scannerState" class="scanner-state" role="status">Oczekiwanie na dane…</p>
+    <div id="scannerKpis" class="scanner-kpis"></div>
+    <div class="scanner-table-wrap"><table class="scanner-table">
+      <thead><tr><th>Filtr</th><th>Mecze</th><th>Ocenione</th><th>Typy</th><th>Oczek.</th><th>WIN</th><th>LOSE</th><th>Skuteczność</th><th>95% CI</th><th>Brak historii / blokady*</th></tr></thead>
+      <tbody id="scannerFilters"></tbody>
+    </table></div>
+    <p class="scanner-note">* Brak historii / nieprawidłowa lub brakująca blokada. „Ocenione” = możliwe do oceny przed KO. Jeden mecz może przejść wiele filtrów. Wyniki bez rozliczenia nie obniżają skuteczności. CI Wilsona 95%, pomocnicze (mecze mogą być zależne).</p>
+  </div>
+  <div class="card scanner-card">
+    <h2>Porównanie filtrów z modelem PRE-MATCH</h2>
+    <p class="scanner-note">Wspólna próba: rozliczone mecze z prawidłowym snapshotem filtra, dostępną historią i zapisaną przed KO predykcją modelu dla tego samego rynku. Każdy wiersz ma własną próbę.</p>
+    <div class="scanner-controls"><label>Próg prawdopodobieństwa modelu <select id="scannerThreshold" onchange="renderScannerDashboard()"><option>70</option><option>75</option><option selected>80</option><option>85</option><option>90</option><option>95</option></select>%</label></div>
+    <div class="scanner-table-wrap"><table class="scanner-table">
+      <thead><tr><th>Filtr</th><th>Wspólna próba</th><th>Model</th><th>Filtr</th><th>Oba</th><th>Tylko filtr</th><th>Tylko model</th><th>Model lub filtr</th><th>Różnica filtr − model</th></tr></thead>
+      <tbody id="scannerComparison"></tbody>
+    </table></div>
+    <div class="scanner-hint">„Tylko filtr” = mecze poniżej wybranego progu modelu, zaakceptowane przez A+B. „Oba” = zgodny sygnał. W komórkach: WIN / rozliczone i %. To porównanie selekcji, nie dowód przewagi ani ROI.</div>
+    <p class="scanner-note">Supabase zapisuje obecnie jedno prawdopodobieństwo na rynek bez osobnych wersji v1.2–v1.7. Wersje pozostają w oddzielnych raportach LOCKED; nie są tu utożsamiane z pojedynczym modelem. Brak danych oznacza „—”, nie 0%.</p>
+    <p class="scanner-note" id="scannerKoNote"></p>
+  </div>
+</section>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -232,34 +307,35 @@ function isCorrect(type, result){
   return false;
 }
 
+// Read all REST pages (Supabase returns at most a configured number of rows).
+async function readAllMatches(columns, month = null) {
+  const size=500, rows=[];
+  for(let offset=0;;) {
+    let q=supabaseClient.from('matches').select(columns).order('id',{ascending:true});
+    if(month && month!=='all') {
+      const [y,m]=month.split('-').map(Number);
+      const last=new Date(y,m,0).getDate();
+      q=q.gte('date',month+'-01').lte('date',month+'-'+last);
+    }
+    const {data,error}=await q.range(offset,offset+size-1);
+    if(error) throw error;
+    if(!Array.isArray(data)) throw new Error('Nieprawidłowa odpowiedź Supabase');
+    rows.push(...data);
+    if(data.length<size) return rows;
+    offset+=data.length;
+  }
+}
 async function loadAvailableMonths() {
-  const { data, error } = await supabaseClient.from('matches').select('date').order('date', { ascending: false });
-  if(error) throw error;
-  availableMonths.clear();
-  data.forEach(m => { if(m.date) availableMonths.add(m.date.substring(0, 7)); });
+  const data=await readAllMatches('id,date');
+  availableMonths=new Set(data.filter(m=>m.date).map(m=>m.date.slice(0,7)));
   renderMonthNav();
 }
-
-async function loadMonthData(month, forceRefresh = false) {
+async function loadMonthData(month,forceRefresh=false) {
   if(!forceRefresh && cachedData[month]) return cachedData[month];
-  try {
-    // Oblicz ostatni dzień miesiąca
-    const [year, monthNum] = month.split('-');
-    const lastDay = new Date(year, monthNum, 0).getDate();
-    const startDate = `${month}-01`;
-    const endDate = `${month}-${lastDay}`;
-    
-    const { data, error } = await supabaseClient
-      .from('matches')
-      .select('*')
-      .gte('date', startDate)
-      .lte('date', endDate)
-      .order('date', { ascending: false });
-      
-    if(error) throw error;
-    cachedData[month] = data || [];
-    return cachedData[month];
-  } catch(e) { console.error(e); return []; }
+  const rows=await readAllMatches('*',month);
+  rows.sort((a,b)=>String(b.date).localeCompare(String(a.date)) || b.id-a.id);
+  cachedData[month]=rows;
+  return rows;
 }
 
 async function addMatchToSupabase(matchData) {
@@ -319,8 +395,8 @@ async function renderMatches() {
       container.innerHTML = '';
       container.appendChild(createMonthGroup(currentMonth, matches));
     }
-    updateStats();
-  } catch(e) { container.innerHTML = '<div class="card">❌ Błąd</div>'; }
+    await updateStats();
+  } catch(e) { console.error(e); container.innerHTML = '<div class="card">❌ Błąd pobierania danych. Użyj Synchronizuj.</div>'; resetHistoryStats('Nie udało się odczytać danych.'); }
 }
 
 function createMonthGroup(month, matches) {
@@ -343,34 +419,70 @@ function renderTable(matches) {
   return `<table><thead><tr><th>Data</th><th>Mecz</th><th>Typ</th><th>Cv3</th><th>Cv3a</th><th>Snp</th><th>AUTO</th><th>Sygnał</th><th>Wynik</th><th></th></tr></thead><tbody>${matches.map(m => renderRow(m)).join('')}</tbody></table>`;
 }
 
-function renderRow(m) {
-  const sig = getSignal(m.cornerv3||0, m.cornerv3a||0, m.sniper||0, m.auto_sniper||0);
-  const flags = getFlag(m.cornerv3||0, m.cornerv3a||0, m.sniper||0, m.auto_sniper||0);
-  let signalHtml = sig === 'under' ? '<span class="signal-badge signal-under">🔵 UNDER</span>' : (flags.length > 0 ? '<span class="signal-badge signal-flag">🟢 FLAGA</span>' : '<span class="signal-badge signal-none">—</span>');
-  const isWin = m.verified && m.result ? isCorrect(m.type, m.result) : null;
-  const rowClass = m.verified && m.result ? (isWin ? 'verified' : 'lost-row') : '';
-  return `<tr class="${rowClass}"><td>${m.date}</td><td style="text-align:left">${m.match}</td><td>${m.type}</td><td>${m.cornerv3||'?'}</td><td>${m.cornerv3a||'?'}</td><td>${m.sniper||'?'}</td><td>${m.auto_sniper||'?'}</td><td>${signalHtml}</td><td>${m.verified ? m.result : `<input type="number" id="res-${m.id}" style="width:60px"><button onclick="saveResult(${m.id})">✓</button>`}</td><td><button onclick="deleteMatch(${m.id})" style="background:#dc2626;color:#fff">🗑</button></td></tr>`;
+// Legacy import used zero as a placeholder, so a zero model value is not
+// considered evidence. Actual 0 HT corners remains a valid result.
+function sourceValue(value) {
+  if(value===null || value===undefined || String(value).trim()==='') return null;
+  const n=Number(value);
+  return Number.isFinite(n)&&n>0?n:null;
 }
-
+function classifyHistorySignal(m) {
+  const c=sourceValue(m.cornerv3), a=sourceValue(m.cornerv3a);
+  const sn=sourceValue(m.sniper), au=sourceValue(m.auto_sniper);
+  if(c!==null && a!==null && au!==null && getSignal(c,a,sn,au)==='under') return 'under';
+  if([c,a,sn,au].some(n=>n===null)) return 'unknown';
+  return getFlag(c,a,sn,au).length>=2?'flag':'none';
+}
+function htmlEscape(value) {
+  return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function renderRow(m) {
+  const sig=classifyHistorySignal(m);
+  const badge={under:'<span class="signal-badge signal-under">🔵 UNDER</span>',flag:'<span class="signal-badge signal-flag">🟢 FLAGA</span>',none:'<span class="signal-badge signal-none">—</span>',unknown:'<span class="signal-badge signal-none">Brak danych</span>'}[sig];
+  const result=cornerCount(m.result);
+  const settled=m.verified===true && result!==null;
+  const knownType=typeof m.type==='string' && (m.type==='Over 3.5 HT'||/^Under [0-9.]+ HT$/.test(m.type));
+  const isWin=settled&&knownType?isCorrect(m.type,result):null;
+  const rowClass=isWin===true?'verified':isWin===false?'lost-row':'';
+  return `<tr class="${rowClass}"><td>${htmlEscape(m.date)}</td><td style="text-align:left">${htmlEscape(m.match)}</td><td>${htmlEscape(m.type)}</td><td>${sourceValue(m.cornerv3)??'?'}</td><td>${sourceValue(m.cornerv3a)??'?'}</td><td>${sourceValue(m.sniper)??'?'}</td><td>${sourceValue(m.auto_sniper)??'?'}</td><td>${badge}</td><td>${settled?result:`<input type="number" id="res-${Number(m.id)}" style="width:60px"><button onclick="saveResult(${Number(m.id)})">✓</button>`}</td><td><button onclick="deleteMatch(${Number(m.id)})" style="background:#dc2626;color:#fff">🗑</button></td></tr>`;
+}
+let historyStatsRequest=0;
+function resetHistoryStats(message){
+  for(const key of ['under','flag','none']){
+    document.getElementById('stat-'+key+'-n').textContent='—';
+    document.getElementById('stat-'+key+'-pct').textContent='—';
+  }
+  document.getElementById('historyStatsMeta').textContent=message;
+}
+function summarizeHistory(rows) {
+  const stats={under:{n:0,w:0},flag:{n:0,w:0},none:{n:0,w:0},unknown:0,unsettled:0,verified:0};
+  for(const m of rows) {
+    const result=cornerCount(m.result);
+    if(m.verified!==true||result===null){stats.unsettled++;continue;}
+    stats.verified++;
+    const key=classifyHistorySignal(m);
+    if(key==='unknown'){stats.unknown++;continue;}
+    stats[key].n++;
+    if(result<=5)stats[key].w++;
+  }
+  return stats;
+}
 async function updateStats() {
-  let all = [];
-  for(const m of availableMonths) all.push(...(await loadMonthData(m)));
-  const v = all.filter(m => m.verified && m.result && m.type !== '?');
-  let uTotal=0, uWin=0, nTotal=0, nWin=0, fTotal=0, fWin=0;
-  v.forEach(m => {
-    const sig = getSignal(m.cornerv3||0, m.cornerv3a||0, m.sniper||0, m.auto_sniper||0);
-    const f = getFlag(m.cornerv3||0, m.cornerv3a||0, m.sniper||0, m.auto_sniper||0);
-    const win = isCorrect(m.type, m.result);
-    if(sig === 'under') { uTotal++; if(win) uWin++; }
-    else { nTotal++; if(win) nWin++; }
-    if(sig === 'none' && f.length >= 2) { fTotal++; if(win) fWin++; }
-  });
-  document.getElementById('stat-under-n').innerHTML = uTotal ? `${uWin}/${uTotal}` : '—';
-  document.getElementById('stat-under-pct').innerHTML = uTotal ? `${(uWin/uTotal*100).toFixed(0)}%` : '—';
-  document.getElementById('stat-flag-n').innerHTML = fTotal ? `${fWin}/${fTotal}` : '—';
-  document.getElementById('stat-flag-pct').innerHTML = fTotal ? `${(fWin/fTotal*100).toFixed(0)}%` : '—';
-  document.getElementById('stat-none-n').innerHTML = nTotal ? `${nWin}/${nTotal}` : '—';
-  document.getElementById('stat-none-pct').innerHTML = nTotal ? `${(nWin/nTotal*100).toFixed(0)}%` : '—';
+  const token=++historyStatsRequest;
+  const scope=document.getElementById('historyStatsScope').value==='month'?currentMonth:'all';
+  const label=scope==='all'?'Cała baza':formatMonth(scope);
+  resetHistoryStats('Liczenie: '+label+'…');
+  try {
+    const rows=await readAllMatches('id,date,verified,result,cornerv3,cornerv3a,sniper,auto_sniper',scope);
+    if(token!==historyStatsRequest)return;
+    const stats=summarizeHistory(rows);
+    for(const key of ['under','none','flag']){
+      const {n,w}=stats[key];
+      document.getElementById('stat-'+key+'-n').textContent=w+'/'+n;
+      document.getElementById('stat-'+key+'-pct').textContent=n?(100*w/n).toFixed(1)+'%':'—';
+    }
+    document.getElementById('historyStatsMeta').textContent=label+' · '+rows.length+' rekordów · '+stats.verified+' rozliczonych · '+stats.unsettled+' bez poprawnego wyniku · '+stats.unknown+' rozliczonych z niepewnymi danymi sygnału (wykluczone).';
+  }catch(e){if(token===historyStatsRequest)resetHistoryStats('Błąd odczytu pełnej historii. Spróbuj ponownie.');console.error(e);}
 }
 
 window.toggleMonth = function(month) {
@@ -674,7 +786,7 @@ function updateImportCount(){
 window.addSelected = async function(){
     const existing = new Set();
     // Pobierz istniejące mecze z bazy
-    const { data: existingMatches } = await supabaseClient.from('matches').select('date, match');
+    const existingMatches = await readAllMatches('id,date,match');
     existingMatches?.forEach(m => existing.add(`${m.date}|${m.match}`));
     
     let added = 0, skipped = 0;
@@ -704,7 +816,7 @@ window.addSelected = async function(){
         
         const { error } = await supabaseClient.from('matches').insert([matchData]);
         if(error) console.error('Błąd:', error);
-        else added++;
+        else { added++; cachedData[m.date.slice(0,7)]=null; existing.add(key); }
     }
     
     showToast(`✅ Dodano ${added} meczów${skipped ? `, pominięto ${skipped} duplikatów` : ''}`);
@@ -800,9 +912,9 @@ async function clearAll(){
 }
 
 async function syncWithCloud(){
-  await loadAvailableMonths();
-  await renderMatches();
-  showToast('✅ Zsynchronizowano');
+  cachedData={};
+  try { await loadAvailableMonths(); await renderMatches(); showToast('✅ Zsynchronizowano'); }
+  catch(e){ console.error(e); resetHistoryStats('Błąd synchronizacji.'); showToast('❌ Błąd synchronizacji'); }
 }
 
 function exportToJSON(){ exportJSON(); }
@@ -813,9 +925,95 @@ document.getElementById('date').value = new Date().toISOString().split('T')[0];
 (async function init(){
   document.getElementById('syncStatus').innerHTML = '☁️ Połączono';
   document.getElementById('syncStatus').className = 'sync-status online';
-  await loadAvailableMonths();
-  await renderMatches();
+  try { await loadAvailableMonths(); await renderMatches(); }
+  catch(e){ console.error(e); document.getElementById('syncStatus').textContent='❌ Błąd połączenia'; resetHistoryStats('Błąd pobierania bazy. Użyj Synchronizuj.'); }
 })();
+// Only the sanitized aggregate snapshot is fetched from the public endpoint.
+const scannerGroups=[
+  ['OVER 3.5 HT · HOME/AWAY',['A','B','C','D']],
+  ['UNDER 5.5 HT · HOME/AWAY',['UA','UB','UC','UD']],
+  ['OVER 3.5 HT · LAST ALL',['LA1','LA2','LA3','LA4']],
+  ['UNDER 5.5 HT · LAST ALL',['ULA1','ULA2','ULA3','ULA4']]
+];
+let scannerSnapshot=null,scannerLoading=false;
+function showPageTab(tab){
+  for(const name of ['history','scanner']){
+    document.getElementById(name+'-pane').hidden=name!==tab;
+    document.getElementById('tab-'+name).setAttribute('aria-selected',String(name===tab));
+  }
+  if(tab==='scanner')loadScannerDashboard();
+}
+const fmtN=n=>Number(n||0).toLocaleString('pl-PL');
+const fmtPct=(w,n)=>n?(100*w/n).toLocaleString('pl-PL',{minimumFractionDigits:1,maximumFractionDigits:1})+'%':'—';
+function wilson(w,n){
+  if(!n)return '—';
+  const z=1.959964,p=w/n,d=1+z*z/n;
+  const mid=(p+z*z/(2*n))/d,half=z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n))/d;
+  return ((Math.max(0,mid-half))*100).toFixed(1)+'–'+(Math.min(1,mid+half)*100).toFixed(1)+'%';
+}
+function scannerCell(w,n){
+  return n?'<span class="metric">'+fmtPct(w,n)+'</span><small>'+fmtN(w)+' / '+fmtN(n)+'</small>':'—';
+}
+function scannerRows(map,comparison=false){
+  return scannerGroups.map(([group,ids])=>
+    '<tr class="scanner-group"><td colspan="'+(comparison?9:10)+'">'+group+'</td></tr>'+
+    ids.map(id=>{
+      const r=map.get(id)||{};
+      if(comparison){
+        const diff=r.model_n&&r.filter_n?100*(r.filter_w/r.filter_n-r.model_w/r.model_n):null;
+        const cells=['model','filter','both','rescued','model_only','union'].map(k=>'<td>'+scannerCell(r[k+'_w'],r[k+'_n'])+'</td>').join('');
+        return '<tr><td><strong>'+id+'</strong></td><td>'+fmtN(r.common_n)+'</td>'+cells+'<td class="'+(diff>0?'win':diff<0?'loss':'')+'">'+(diff===null?'—':(diff>0?'+':'')+diff.toFixed(1)+' pp')+'</td></tr>';
+      }
+      return '<tr><td><strong>'+id+'</strong></td><td>'+fmtN(r.candidates)+'</td><td>'+fmtN(r.eligible)+'</td><td>'+fmtN(r.accepted)+'</td><td>'+fmtN(r.pending)+'</td><td class="win">'+fmtN(r.wins)+'</td><td class="loss">'+fmtN(r.losses)+'</td><td class="metric">'+fmtPct(r.wins,r.settled)+'</td><td>'+wilson(r.wins,r.settled)+'</td><td>'+fmtN(r.insufficient)+' / '+fmtN(r.invalid_lock)+'</td></tr>';
+    }).join('')
+  ).join('');
+}
+function renderScannerDashboard(){
+  if(!scannerSnapshot)return;
+  const {payload,updated_at}=scannerSnapshot;
+  const period=document.getElementById('scannerPeriod').value;
+  const threshold=Number(document.getElementById('scannerThreshold').value)/100;
+  const metrics=payload.filters.filter(r=>r.key===period);
+  const comparisons=payload.comparisons.filter(r=>r.key===period&&Math.abs(Number(r.threshold)-threshold)<1e-8);
+  const sum=k=>metrics.reduce((a,r)=>a+Number(r[k]||0),0);
+  const selected=payload.periods.find(p=>p.key===period);
+  const kpis=[['Filtry',metrics.length],['Typy (filtr × mecz)',sum('accepted')],['Rozliczone typy',sum('settled')],['Oczekujące typy',sum('pending')]];
+  document.getElementById('scannerKpis').innerHTML=kpis.map(([label,n])=>'<div class="scanner-kpi"><small>'+label+'</small><strong>'+fmtN(n)+'</strong></div>').join('');
+  document.getElementById('scannerFilters').innerHTML=scannerRows(new Map(metrics.map(r=>[r.filter,r])));
+  document.getElementById('scannerComparison').innerHTML=scannerRows(new Map(comparisons.map(r=>[r.filter,r])),true);
+  const updated=new Date(updated_at),stamp=updated.toLocaleString('pl-PL',{timeZone:'Europe/Warsaw'});
+  const stale=Date.now()-updated.getTime()>35*60*1000;
+  let message='Aktualizacja Supabase: '+stamp+' (Warszawa) · ';
+  if(!selected||selected.since>selected.until)message+='Monitoring jeszcze nie rozpoczęty.';
+  else message+=selected.since+' – '+selected.until+' · '+(sum('candidates')?'Dane ze skanera.':'Brak zapisanych meczów w tym zakresie.');
+  if(stale)message+=' UWAGA: ostatni agregat starszy niż 35 minut.';
+  const state=document.getElementById('scannerState');
+  state.textContent=message;
+  state.classList.toggle('error',stale);
+  const paired= comparisons.reduce((a,r)=>a+Number(r.common_n||0),0);
+  const pairedPlanned=comparisons.reduce((a,r)=>a+Number(r.planned_only||0),0);
+  document.getElementById('scannerKoNote').textContent='Rozliczone typy z wyłącznie planowanym KO: '+fmtN(sum('planned_only'))+' / '+fmtN(sum('settled'))+'. Wspólne obserwacje filtr × mecz z planowanym KO: '+fmtN(pairedPlanned)+' / '+fmtN(paired)+'. Agregaty odświeżają się co 15 min; widok sprawdza aktualizację co minutę.';
+}
+async function loadScannerDashboard(){
+  if(scannerLoading)return;
+  scannerLoading=true;
+  const state=document.getElementById('scannerState');
+  if(!scannerSnapshot)state.textContent='Pobieranie statystyk…';
+  try {
+    const {data,error}=await supabaseClient.from('ab_scanner_dashboard16').select('updated_at,payload').eq('id',1).single();
+    if(error)throw error;
+    if(!data?.payload||data.payload.schema_version!==1||!Array.isArray(data.payload.filters)||!Array.isArray(data.payload.periods)||!Array.isArray(data.payload.comparisons))throw new Error('Nieznany format agregatu');
+    scannerSnapshot=data;
+    renderScannerDashboard();
+  }catch(e){
+    console.error(e);
+    state.textContent=scannerSnapshot?'Błąd odświeżania; pokazano ostatnio pobrany agregat z '+new Date(scannerSnapshot.updated_at).toLocaleString('pl-PL',{timeZone:'Europe/Warsaw'})+'.':'Nie udało się pobrać agregatu. Użyj przycisku Odśwież.';
+    state.classList.add('error');
+  }finally{scannerLoading=false;}
+}
+setInterval(()=>{if(!document.hidden&&!document.getElementById('scanner-pane').hidden)loadScannerDashboard();},60000);
+
 </script>
 </body>
 </html>
+
