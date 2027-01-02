@@ -123,6 +123,23 @@ tr.lost-row{background:#fee2e2}
 .scanner-card h2{font-size:18px;margin:0 0 8px}
 .scanner-hint{margin:12px 0;color:#475569;background:#eff6ff;border-left:3px solid #60a5fa;border-radius:6px;padding:10px 12px;font-size:13px;line-height:1.5}
 @media(max-width:720px){.container{padding:10px}.stats-grid{gap:6px}.stat-box{padding:10px 4px}.stat-num{font-size:20px}.scanner-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.scanner-heading h1{font-size:21px}.card{padding:12px}.month-content{overflow-x:auto}}
+
+.today-signals .scanner-controls{gap:9px 14px}
+.today-signals .scanner-controls label{display:flex;align-items:center;gap:5px}
+.today-signals .scan-signal-table{min-width:1020px}
+.today-signals .scan-fixture{white-space:normal;min-width:220px;text-align:left}
+.today-signals .scan-tag{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;background:#edf2f7;color:#334155;font-size:12px;font-weight:650;margin:2px;white-space:nowrap}
+.today-signals .scan-tag.win{background:#dcfce7;color:#166534}
+.today-signals .scan-tag.loss{background:#fee2e2;color:#991b1b}
+.today-signals .scan-tag.wait{background:#fef3c7;color:#92400e}
+.today-signals .scan-tag.over{background:#dcfce7;color:#166534}
+.today-signals .scan-tag.under{background:#dbeafe;color:#1e40af}
+.today-signals .scan-tag.review{background:#fef3c7;color:#92400e}
+.today-signals .scanner-kpis{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+.today-signals .scan-empty{text-align:center;padding:22px;color:#64748b}
+.today-signals .scan-filter-cell{white-space:normal;min-width:140px}
+.today-signals .scan-filter-cell small{white-space:normal}
+
 </style>
 </head>
 <body>
@@ -232,6 +249,24 @@ tr.lost-row{background:#fee2e2}
 </div>
 </section>
 <section id="scanner-pane" role="tabpanel" aria-labelledby="tab-scanner" hidden>
+  <div class="card scanner-card today-signals" id="todaySignalsCard">
+    <div class="scanner-heading"><h1>Dzisiejsze sygnały</h1><button class="btn-primary" type="button" onclick="loadScannerDashboard()">Odśwież</button></div>
+    <p class="scanner-note">Zapisane przed KO wskazania 16 filtrów. Jeden wiersz = mecz × rynek; oba rynki mogą zostać zaakceptowane. Wynik HT i WIN/LOSE pochodzą z istniejących rozliczeń skanera.</p>
+    <div class="scanner-controls">
+      <label>Rynek <select id="todayMarket" onchange="renderTodaySignals()"><option value="all">Oba</option><option value="O3.5">OVER 3.5 HT</option><option value="U5.5">UNDER 5.5 HT</option></select></label>
+      <label>Zawiera filtr <select id="todayFilter" onchange="renderTodaySignals()"><option value="all">Wszystkie</option><option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option><option value="UA">UA</option><option value="UB">UB</option><option value="UC">UC</option><option value="UD">UD</option><option value="LA1">LA1</option><option value="LA2">LA2</option><option value="LA3">LA3</option><option value="LA4">LA4</option><option value="ULA1">ULA1</option><option value="ULA2">ULA2</option><option value="ULA3">ULA3</option><option value="ULA4">ULA4</option></select></label>
+      <label>Min. model AUX <select id="todayMinModel" onchange="renderTodaySignals()"><option value="0">Bez progu</option><option value="60">60%</option><option value="65">65%</option><option value="70">70%</option><option value="75">75%</option><option value="80">80%</option><option value="85">85%</option><option value="90">90%</option><option value="95">95%</option></select></label>
+      <label>Status <select id="todayStatusFilter" onchange="renderTodaySignals()"><option value="all">Wszystkie</option><option value="WAIT">Oczekujące</option><option value="WIN">WIN</option><option value="LOSE">LOSE</option><option value="PARTIAL">Częściowe</option><option value="REVIEW">Do weryfikacji</option></select></label>
+    </div>
+    <p id="todaySignalsState" class="scanner-state" role="status" aria-live="polite">Oczekiwanie na dane…</p>
+    <div id="todaySignalsKpis" class="scanner-kpis"></div>
+    <div class="scanner-table-wrap"><table class="scanner-table scan-signal-table">
+      <thead><tr><th>KO (PL)</th><th>Mecz</th><th>Rynek</th><th>A+B</th><th>LAST ALL</th><th>Model AUX</th><th>Rożne HT</th><th>Rozliczenie</th></tr></thead>
+      <tbody id="todaySignalsRows"><tr><td colspan="8" class="scan-empty">Oczekiwanie na dane…</td></tr></tbody>
+    </table></div>
+    <p class="scanner-note">Odświeżanie widoku co minutę, zasilanie po cyklu skanera co 15 minut. „Oczekuje na blokadę” nie oznacza odrzucenia. Model AUX to zapisane prawdopodobieństwo dla rynku, nie MASTER v1.6. Każdy znacznik filtra zachowuje własne rozliczenie; brak wyniku to nie LOSE. Wskazania są obserwacjami, nie rekomendacjami gry.</p>
+  </div>
+
   <div class="card scanner-card">
     <div class="scanner-heading"><h1>A+B Match Scanner</h1><button class="btn-primary" onclick="loadScannerDashboard()">Odśwież</button></div>
     <p class="scanner-note">Monitoring 16 filtrów od 01.01.2027 · niezależny od modeli · tylko zapisane predykcje przed planowanym KO; jeśli znane faktyczne KO, również przed nim.</p>
@@ -994,7 +1029,155 @@ function renderScannerDashboard(){
   const pairedPlanned=comparisons.reduce((a,r)=>a+Number(r.planned_only||0),0);
   document.getElementById('scannerKoNote').textContent='Rozliczone typy z wyłącznie planowanym KO: '+fmtN(sum('planned_only'))+' / '+fmtN(sum('settled'))+'. Wspólne obserwacje filtr × mecz z planowanym KO: '+fmtN(pairedPlanned)+' / '+fmtN(paired)+'. Agregaty odświeżają się co 15 min; widok sprawdza aktualizację co minutę.';
 }
+
+/* Presentation-only: today's accepted, chronologically locked scanner signals. */
+let todaySignalsSnapshot=null,todaySignalsLoading=false;
+const todayPLDate=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const todayPLTime=value=>value?new Date(value).toLocaleTimeString('pl-PL',{timeZone:'Europe/Warsaw',hour:'2-digit',minute:'2-digit'}):'—';
+const todayPLStamp=value=>new Date(value).toLocaleString('pl-PL',{timeZone:'Europe/Warsaw'});
+function todaySignalStatus(filters){
+  if(!filters.length)return 'WAIT';
+  const settled=filters.filter(f=>typeof f.win==='boolean'&&f.total!==null&&Number.isInteger(f.total));
+  const totals=new Set(settled.map(f=>f.total));
+  const results=new Set(settled.map(f=>f.win));
+  if(totals.size>1||results.size>1)return 'REVIEW';
+  if(!settled.length)return 'WAIT';
+  if(settled.length!==filters.length)return 'PARTIAL';
+  return settled[0].win?'WIN':'LOSE';
+}
+function todaySignalLabel(status){
+  return ({WIN:'WIN',LOSE:'LOSE',WAIT:'Oczekuje',PARTIAL:'Częściowe',REVIEW:'Weryfikacja'})[status]||'—';
+}
+function todaySignalClass(status){return status==='WIN'?'win':status==='LOSE'?'loss':status==='REVIEW'?'review':'wait';}
+function todaySignalTag(label,cls,title){
+  const node=document.createElement('span');
+  node.className='scan-tag'+(cls?' '+cls:'');
+  node.textContent=label;
+  if(title)node.title=title;
+  return node;
+}
+function todaySignalTd(tr,label,cls){
+  const td=document.createElement('td');
+  if(cls)td.className=cls;
+  if(label!==undefined)td.textContent=String(label);
+  tr.append(td);return td;
+}
+function todaySignalSmall(el,value){
+  const small=document.createElement('small');small.textContent=value;el.append(small);
+}
+function todayFamilyCell(tr,row,kind){
+  const td=todaySignalTd(tr,undefined,'scan-filter-cell');
+  const isLa=kind==='la';
+  const group=row.filters.filter(f=>(/^(?:U?LA)[1-4]$/.test(f.id))===isLa);
+  for(const f of group){
+    const status=todaySignalStatus([f]);
+    const suffix=status==='WIN'?' WIN':status==='LOSE'?' LOSE':' …';
+    const title='Blokada: '+todayPLStamp(f.locked_at)+(f.ko_quality==='planned_KO_only'?' · tylko planowane KO':'')+(f.total!==null?' · HT: '+f.total:'');
+    td.append(todaySignalTag(f.id+suffix,todaySignalClass(status),title));
+  }
+  if(!group.length)td.append(document.createTextNode('—'));
+  if(row[kind+'_missing']>0){
+    const isFuture=new Date(row.kickoff).getTime()>Date.now();
+    todaySignalSmall(td,isFuture?'Oczekuje na blokadę':'Brak blokady');
+  }
+  if(row[kind+'_insufficient']>0)todaySignalSmall(td,'Brak historii ('+row[kind+'_insufficient']+')');
+  if(row[kind+'_review']>0)todaySignalSmall(td,'Blokada do weryfikacji');
+  if(!group.length&&!row[kind+'_missing']&&!row[kind+'_insufficient']&&!row[kind+'_review'])todaySignalSmall(td,'Brak sygnału');
+}
+function todaySignalEmpty(message){
+  const body=document.getElementById('todaySignalsRows');
+  body.replaceChildren();
+  const tr=document.createElement('tr');
+  const td=todaySignalTd(tr,message,'scan-empty');td.colSpan=8;body.append(tr);
+  document.getElementById('todaySignalsKpis').replaceChildren();
+}
+function renderTodaySignals(){
+  if(!todaySignalsSnapshot)return;
+  const {day,updated_at,payload}=todaySignalsSnapshot;
+  const state=document.getElementById('todaySignalsState');
+  if(day!==todayPLDate()){
+    todaySignalEmpty('Oczekiwanie na aktualizację danych dla nowego dnia.');
+    state.textContent='Ostatni snapshot: '+todayPLStamp(updated_at)+' · '+day+'; nie jest to dzisiejszy dzień.';
+    state.classList.add('error');return;
+  }
+  const market=document.getElementById('todayMarket').value;
+  const filter=document.getElementById('todayFilter').value;
+  const minModel=Number(document.getElementById('todayMinModel').value)/100;
+  const targetStatus=document.getElementById('todayStatusFilter').value;
+  const all=payload.signals;
+  const list=all.filter(r=>(market==='all'||r.market===market)
+    &&(filter==='all'||r.filters.some(f=>f.id===filter))
+    &&(!minModel||(r.p_model!==null&&Number(r.p_model)>=minModel))
+    &&(targetStatus==='all'||todaySignalStatus(r.filters)===targetStatus));
+  const stale=Date.now()-new Date(updated_at).getTime()>35*60*1000;
+  state.textContent='Aktualizacja: '+todayPLStamp(updated_at)+' (Warszawa) · '+list.length+' / '+all.length+' wierszy'+(stale?' · UWAGA: dane starsze niż 35 minut.':'');
+  state.classList.toggle('error',stale);
+  const kpis=document.getElementById('todaySignalsKpis');
+  kpis.replaceChildren();
+  const counts=[
+    ['Mecze',new Set(list.map(r=>JSON.stringify([r.home,r.away,r.kickoff]))).size],
+    ['Sygnały (mecz × rynek)',list.length],
+    ['Trafienia filtrów',list.reduce((n,r)=>n+r.filters.length,0)],
+    ['WIN',list.filter(r=>todaySignalStatus(r.filters)==='WIN').length],
+    ['LOSE',list.filter(r=>todaySignalStatus(r.filters)==='LOSE').length],
+    ['Oczek. / częściowe / weryf.',list.filter(r=>!['WIN','LOSE'].includes(todaySignalStatus(r.filters))).length]
+  ];
+  for(const [label,num] of counts){
+    const div=document.createElement('div');div.className='scanner-kpi';
+    const small=document.createElement('small');small.textContent=label;
+    const strong=document.createElement('strong');strong.textContent=fmtN(num);
+    div.append(small,strong);kpis.append(div);
+  }
+  const body=document.getElementById('todaySignalsRows');body.replaceChildren();
+  if(!list.length){const tr=document.createElement('tr');const td=todaySignalTd(tr,'Brak sygnałów spełniających wybrane kryteria.','scan-empty');td.colSpan=8;body.append(tr);return;}
+  for(const r of list){
+    const tr=document.createElement('tr');
+    todaySignalTd(tr,todayPLTime(r.kickoff));
+    const fixture=todaySignalTd(tr,undefined,'scan-fixture');
+    const strong=document.createElement('strong');strong.textContent=r.home+' – '+r.away;fixture.append(strong);
+    if(r.league)todaySignalSmall(fixture,r.league);
+    const mk=todaySignalTd(tr);mk.append(todaySignalTag(r.market==='O3.5'?'OVER 3.5 HT':'UNDER 5.5 HT',r.market==='O3.5'?'over':'under'));
+    todayFamilyCell(tr,r,'ab');todayFamilyCell(tr,r,'la');
+    todaySignalTd(tr,r.p_model===null?'—':(100*Number(r.p_model)).toLocaleString('pl-PL',{minimumFractionDigits:2,maximumFractionDigits:2})+'%','metric');
+    const totals=[...new Set(r.filters.filter(f=>typeof f.win==='boolean'&&Number.isInteger(f.total)).map(f=>f.total))];
+    todaySignalTd(tr,totals.length?totals.join(' / '):'—','metric');
+    const status=todaySignalStatus(r.filters);
+    const result=todaySignalTd(tr);result.append(todaySignalTag(todaySignalLabel(status),todaySignalClass(status)));
+    if(status==='PARTIAL')todaySignalSmall(result,'Rozliczono '+r.filters.filter(f=>typeof f.win==='boolean'&&Number.isInteger(f.total)).length+'/'+r.filters.length+' filtrów');
+    if(r.filters.some(f=>f.ko_quality==='planned_KO_only'))todaySignalSmall(result,'Tylko planowane KO');
+    body.append(tr);
+  }
+}
+async function loadTodaySignals(){
+  if(todaySignalsLoading)return;
+  todaySignalsLoading=true;
+  const state=document.getElementById('todaySignalsState');
+  if(!todaySignalsSnapshot)state.textContent='Pobieranie dzisiejszych sygnałów…';
+  try{
+    const {data,error}=await supabaseClient.from('ab_scanner_today_signals').select('day,updated_at,payload').eq('id',1).maybeSingle();
+    if(error)throw error;
+    if(!data){
+      todaySignalsSnapshot=null;todaySignalEmpty('Oczekiwanie na pierwszą aktualizację dzisiejszych danych.');
+      state.textContent='Brak aktualnego snapshotu dnia.';state.classList.remove('error');return;
+    }
+    const p=data.payload;
+    if(p?.schema_version!==1||!Array.isArray(p.signals)||p.signals.some(r=>!['O3.5','U5.5'].includes(r.market)||!Array.isArray(r.filters)||!r.filters.length))throw new Error('Nieznany format dzisiejszych sygnałów');
+    todaySignalsSnapshot=data;renderTodaySignals();
+  }catch(error){
+    console.error(error);
+    if(todaySignalsSnapshot){
+      renderTodaySignals();
+      state.textContent+=' · Błąd odświeżania; pokazano ostatnią odpowiedź.';
+    }else{
+      todaySignalEmpty('Nie udało się pobrać danych. Użyj przycisku Odśwież.');
+      state.textContent='Błąd pobierania dzisiejszych sygnałów.';
+    }
+    state.classList.add('error');
+  }finally{todaySignalsLoading=false;}
+}
+
 async function loadScannerDashboard(){
+  void loadTodaySignals();
   if(scannerLoading)return;
   scannerLoading=true;
   const state=document.getElementById('scannerState');
@@ -1016,4 +1199,5 @@ setInterval(()=>{if(!document.hidden&&!document.getElementById('scanner-pane').h
 </script>
 </body>
 </html>
+
 
